@@ -1,0 +1,158 @@
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+body {
+  background: #000;
+  overflow: hidden;
+  font-family: "Courier New", monospace;
+  color: #ccc;
+}
+
+#canvas {
+  display: block;
+  width: 100vw;
+  height: 100vh;
+}
+
+#overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 10;
+  pointer-events: none;
+  padding: 16px 24px;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+}
+
+#controls {
+  pointer-events: all;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+#controls input,
+#controls select,
+#controls button {
+  font-family: "Courier New", monospace;
+  font-size: 13px;
+  background: rgba(20, 20, 40, 0.8);
+  color: #aac;
+  border: 1px solid rgba(100, 100, 180, 0.3);
+  padding: 6px 12px;
+  border-radius: 4px;
+  outline: none;
+}
+
+#controls input {
+  width: 90px;
+  text-transform: uppercase;
+}
+
+#controls button {
+  cursor: pointer;
+  background: rgba(60, 50, 120, 0.6);
+  border-color: rgba(140, 120, 220, 0.4);
+  transition: background 0.2s;
+}
+
+#controls button:hover {
+  background: rgba(80, 70, 160, 0.8);
+}
+
+#interval-group {
+  display: flex;
+  gap: 2px;
+}
+
+.interval-btn {
+  font-family: "Courier New", monospace;
+  font-size: 12px;
+  background: rgba(20, 20, 40, 0.8);
+  color: rgba(140, 140, 180, 0.7);
+  border: 1px solid rgba(80, 80, 140, 0.25);
+  padding: 5px 8px;
+  border-radius: 3px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.interval-btn:hover {
+  background: rgba(50, 45, 100, 0.7);
+  color: #bbc;
+}
+
+.interval-btn.active {
+  background: rgba(70, 60, 140, 0.7);
+  color: #ddf;
+  border-color: rgba(140, 120, 220, 0.5);
+}
+
+#info {
+  text-align: right;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+#ticker-label {
+  font-size: 18px;
+  color: rgba(180, 170, 220, 0.9);
+  letter-spacing: 2px;
+}
+
+#status-label {
+  font-size: 11px;
+  color: rgba(140, 140, 180, 0.6);
+}
+
+#replay-bar {
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+#replay-progress {
+  width: 120px;
+  height: 3px;
+  background: rgba(60, 60, 100, 0.4);
+  border-radius: 2px;
+  overflow: hidden;
+  position: relative;
+}
+
+#replay-progress::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+  width: var(--progress, 0%);
+  background: rgba(120, 140, 220, 0.7);
+  border-radius: 2px;
+  transition: width 0.05s linear;
+}
+
+#replay-time {
+  font-size: 10px;
+  color: rgba(120, 140, 200, 0.7);
+  min-width: 100px;
+}
+
+#replay-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+#replay-btn.playing {
+  background: rgba(100, 60, 60, 0.6);
+  border-color: rgba(200, 100, 100, 0.4);
+}

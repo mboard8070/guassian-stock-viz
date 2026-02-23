@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ghostly Leviathan - Gaussian Splat Stock Visualizer</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="overlay">
+    <div id="controls">
+      <input type="text" id="ticker-input" value="AAPL" placeholder="Ticker" spellcheck="false">
+      <div id="interval-group">
+        <button class="interval-btn" data-interval="1m" data-period="1d">1m</button>
+        <button class="interval-btn" data-interval="5m" data-period="5d">5m</button>
+        <button class="interval-btn" data-interval="30m" data-period="30d">30m</button>
+        <button class="interval-btn" data-interval="4h" data-period="60d">4H</button>
+        <button class="interval-btn active" data-interval="1d" data-period="1y">1D</button>
+      </div>
+      <select id="period-select">
+        <option value="1d">1 Day</option>
+        <option value="5d">5 Days</option>
+        <option value="30d">30 Days</option>
+        <option value="60d">60 Days</option>
+        <option value="6mo">6 Months</option>
+        <option value="1y" selected>1 Year</option>
+        <option value="2y">2 Years</option>
+        <option value="5y">5 Years</option>
+      </select>
+      <button id="load-btn">Summon</button>
+      <button id="replay-btn" disabled>Replay</button>
+    </div>
+    <div id="info">
+      <span id="ticker-label"></span>
+      <span id="status-label">Enter a ticker to begin</span>
+      <div id="replay-bar" style="display:none;">
+        <div id="replay-progress"></div>
+        <span id="replay-time"></span>
+      </div>
+    </div>
+  </div>
+  <canvas id="canvas"></canvas>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+{
+  "name": "gaussian-stock-viz",
+  "version": "1.0.0",
+  "description": "Gaussian Splat Stock Visualizer - Ghostly Leviathan",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2"
+  }
+}
