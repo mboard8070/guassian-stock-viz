@@ -1,5 +1,9 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 
 // ── Shader code ──────────────────────────────────────────────────────────────
 
@@ -11,87 +15,236 @@ const vertexShader = /* glsl */ `
   attribute float sharpness;
   attribute float barIndex;
   attribute float volWeight;
+  attribute float strikePhase;
 
   uniform float uMaxBar;
   uniform float uTime;
+  uniform float uScaleMult;
 
   varying vec2 vUv;
   varying vec3 vColor;
   varying float vOpacity;
   varying float vSharpness;
   varying float vSparkle;
+  varying float vFresnel;
+
+  // ── Simplex-style 3D noise for curl noise displacement ──────────────
+  vec3 mod289(vec3 x) { return x - floor(x * (1.0/289.0)) * 289.0; }
+  vec4 mod289(vec4 x) { return x - floor(x * (1.0/289.0)) * 289.0; }
+  vec4 permute(vec4 x) { return mod289(((x*34.0)+1.0)*x); }
+  vec4 taylorInvSqrt(vec4 r) { return 1.79284291400159 - 0.85373472095314 * r; }
+
+  float snoise(vec3 v) {
+    const vec2 C = vec2(1.0/6.0, 1.0/3.0);
+    const vec4 D = vec4(0.0, 0.5, 1.0, 2.0);
+    vec3 i = floor(v + dot(v, C.yyy));
+    vec3 x0 = v - i + dot(i, C.xxx);
+    vec3 g = step(x0.yzx, x0.xyz);
+    vec3 l = 1.0 - g;
+    vec3 i1 = min(g.xyz, l.zxy);
+    vec3 i2 = max(g.xyz, l.zxy);
+    vec3 x1 = x0 - i1 + C.xxx;
+    vec3 x2 = x0 - i2 + C.yyy;
+    vec3 x3 = x0 - D.yyy;
+    i = mod289(i);
+    vec4 p = permute(permute(permute(
+      i.z + vec4(0.0, i1.z, i2.z, 1.0))
+      + i.y + vec4(0.0, i1.y, i2.y, 1.0))
+      + i.x + vec4(0.0, i1.x, i2.x, 1.0));
+    float n_ = 0.142857142857;
+    vec3 ns = n_ * D.wyz - D.xzx;
+    vec4 j = p - 49.0 * floor(p * ns.z * ns.z);
+    vec4 x_ = floor(j * ns.z);
+    vec4 y_ = floor(j - 7.0 * x_);
+    vec4 x = x_ * ns.x + ns.yyyy;
+    vec4 y = y_ * ns.x + ns.yyyy;
+    vec4 h = 1.0 - abs(x) - abs(y);
+    vec4 b0 = vec4(x.xy, y.xy);
+    vec4 b1 = vec4(x.zw, y.zw);
+    vec4 s0 = floor(b0)*2.0 + 1.0;
+    vec4 s1 = floor(b1)*2.0 + 1.0;
+    vec4 sh = -step(h, vec4(0.0));
+    vec4 a0 = b0.xzyw + s0.xzyw*sh.xxyy;
+    vec4 a1 = b1.xzyw + s1.xzyw*sh.zzww;
+    vec3 p0 = vec3(a0.xy, h.x);
+    vec3 p1 = vec3(a0.zw, h.y);
+    vec3 p2 = vec3(a1.xy, h.z);
+    vec3 p3 = vec3(a1.zw, h.w);
+    vec4 norm = taylorInvSqrt(vec4(dot(p0,p0), dot(p1,p1), dot(p2,p2), dot(p3,p3)));
+    p0 *= norm.x; p1 *= norm.y; p2 *= norm.z; p3 *= norm.w;
+    vec4 m = max(0.6 - vec4(dot(x0,x0), dot(x1,x1), dot(x2,x2), dot(x3,x3)), 0.0);
+    m = m * m;
+    return 42.0 * dot(m*m, vec4(dot(p0,x0), dot(p1,x1), dot(p2,x2), dot(p3,x3)));
+  }
+
+  // Curl noise: divergence-free flow field from noise
+  vec3 curlNoise(vec3 p) {
+    float e = 0.1;
+    float n1, n2;
+    vec3 curl;
+    n1 = snoise(p + vec3(0, e, 0));
+    n2 = snoise(p - vec3(0, e, 0));
+    float a = (n1 - n2) / (2.0 * e);
+    n1 = snoise(p + vec3(0, 0, e));
+    n2 = snoise(p - vec3(0, 0, e));
+    float b = (n1 - n2) / (2.0 * e);
+    curl.x = a - b;
+    n1 = snoise(p + vec3(0, 0, e));
+    n2 = snoise(p - vec3(0, 0, e));
+    a = (n1 - n2) / (2.0 * e);
+    n1 = snoise(p + vec3(e, 0, 0));
+    n2 = snoise(p - vec3(e, 0, 0));
+    b = (n1 - n2) / (2.0 * e);
+    curl.y = a - b;
+    n1 = snoise(p + vec3(e, 0, 0));
+    n2 = snoise(p - vec3(e, 0, 0));
+    a = (n1 - n2) / (2.0 * e);
+    n1 = snoise(p + vec3(0, e, 0));
+    n2 = snoise(p - vec3(0, e, 0));
+    b = (n1 - n2) / (2.0 * e);
+    curl.z = a - b;
+    return curl;
+  }
 
   void main() {
     vUv = uv * 2.0 - 1.0;
-    vColor = color;
     vSharpness = sharpness;
     vSparkle = 0.0;
+    vFresnel = 0.0;
 
     // Hide splats beyond the current replay cutoff
     // barIndex < 0 means "always visible" (prediction, divider, etc.)
     if (barIndex >= 0.0 && barIndex > uMaxBar) {
       vOpacity = 0.0;
-      gl_Position = vec4(0.0, 0.0, -2.0, 1.0); // off-screen
+      vColor = color;
+      gl_Position = vec4(0.0, 0.0, -2.0, 1.0);
       return;
     }
 
-    // Sparkle zone: splats near the leading edge get a volume-driven flash
+    // ── Organic flow: layered curl noise displacement ──────────────────
+    // Slow large-scale drift + medium turbulence + fast micro-jitter
+    float distFromCenter = length(offset) * 0.08;  // edge splats move more
+    float flowAmp = 0.15 + distFromCenter * 0.3;
+
+    vec3 flowPos = offset;
+    // Layer 1: slow macro flow (glacial deformation)
+    flowPos += curlNoise(offset * 0.12 + uTime * 0.025) * flowAmp * 0.7;
+    // Layer 2: medium turbulence (internal currents)
+    flowPos += curlNoise(offset * 0.35 + uTime * 0.08) * flowAmp * 0.3;
+    // Layer 3: fast micro-jitter (particle diffusion at edges)
+    flowPos += curlNoise(offset * 1.5 + uTime * 0.4) * flowAmp * 0.08;
+
+    // ── Breathing: slow rhythmic expansion/contraction ─────────────────
+    float breath = sin(uTime * 0.4) * 0.5 + 0.5;  // 0→1 at ~0.4 Hz
+    float breathScale = 1.0 + (breath - 0.5) * 0.06;  // ±3% scale
+    flowPos *= breathScale;
+
+    // ── Color animation: slow hue cycling per splat ────────────────────
+    float phase = dot(offset, vec3(127.1, 311.7, 74.7));
+    float hueShift = snoise(offset * 0.2 + uTime * 0.04) * 0.12;
+    vec3 animColor = color;
+    // Rotate hue in RGB space (approximate)
+    float cosH = cos(hueShift * 6.283);
+    float sinH = sin(hueShift * 6.283);
+    animColor = vec3(
+      color.r * (0.667 + cosH * 0.333) + color.g * (0.333 - cosH * 0.333 + sinH * 0.577) + color.b * (0.333 - cosH * 0.333 - sinH * 0.577),
+      color.r * (0.333 - cosH * 0.333 - sinH * 0.577) + color.g * (0.667 + cosH * 0.333) + color.b * (0.333 - cosH * 0.333 + sinH * 0.577),
+      color.r * (0.333 - cosH * 0.333 + sinH * 0.577) + color.g * (0.333 - cosH * 0.333 - sinH * 0.577) + color.b * (0.667 + cosH * 0.333)
+    );
+    vColor = animColor;
+
+    // ── Sparkle zone: replay flash ─────────────────────────────────────
     float edgeDist = uMaxBar - barIndex;
     float sparkleWindow = 2.5;
     float sparkleRaw = barIndex >= 0.0 && edgeDist < sparkleWindow
       ? (1.0 - edgeDist / sparkleWindow) : 0.0;
 
-    // Volume drives sparkle intensity: low vol = subtle, high vol = blazing
-    float volBoost = 0.3 + volWeight * 0.7;  // 0.3 minimum, 1.0 at max volume
-    vSparkle = sparkleRaw * sparkleRaw * volBoost;  // squared for snappy falloff
+    float volBoost = 0.3 + volWeight * 0.7;
+    vSparkle = sparkleRaw * sparkleRaw * volBoost;
 
-    // Shimmer: per-instance pseudo-random twinkle using offset as seed
-    float phase = dot(offset, vec3(127.1, 311.7, 74.7));
     float shimmer = sin(uTime * (8.0 + volWeight * 12.0) + phase) * 0.5 + 0.5;
-    vSparkle *= (0.5 + shimmer * 0.5);  // modulate sparkle with shimmer
+    vSparkle *= (0.5 + shimmer * 0.5);
 
-    // Fade in splats near the cutoff edge (gentler when sparkling)
+    // Fade in splats near the cutoff edge
     float edgeFade = barIndex >= 0.0 ? smoothstep(uMaxBar - 3.0, uMaxBar - 0.5, barIndex) : 0.0;
     vOpacity = opacity * (1.0 - edgeFade * 0.3);
-
-    // Sparkle boosts opacity
     vOpacity += vSparkle * opacity * 5.0;
 
-    // Sparkle boosts size — high volume bars pop larger
-    float sizeBoost = 1.0 + vSparkle * (0.5 + volWeight * 1.5);
+    // ── Lightning strike animation ─────────────────────────────────────
+    float strikeSizeBoost = 0.0;
+    if (strikePhase > 0.0 && barIndex >= 0.0) {
+      float strikeWindow = 4.0;
+      if (edgeDist >= 0.0 && edgeDist < strikeWindow) {
+        float wavefront = 1.0 - edgeDist / strikeWindow;
+        float revealed = smoothstep(strikePhase - 0.1, strikePhase, wavefront);
+        vOpacity *= revealed;
+        float flashDist = wavefront - strikePhase;
+        if (flashDist > -0.05 && flashDist < 0.25) {
+          float strikeFlash = exp(-flashDist * flashDist * 80.0);
+          vSparkle += strikeFlash * volBoost * 4.0;
+          strikeSizeBoost = strikeFlash * 2.5 * volBoost;
+        }
+        if (wavefront > strikePhase) {
+          float afterglow = exp(-(wavefront - strikePhase) * 5.0);
+          float flicker = sin(uTime * 20.0 + phase * 3.0) * 0.5 + 0.5;
+          vSparkle += afterglow * flicker * volBoost * 1.5;
+        }
+      }
+    }
+
+    // Size boost from sparkle + breathing
+    float sizeBoost = 1.0 + vSparkle * (0.5 + volWeight * 1.5) + strikeSizeBoost;
 
     vec3 cameraRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
     vec3 cameraUp    = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
 
-    vec3 worldPos = offset
-      + cameraRight * position.x * scale * sizeBoost
-      + cameraUp    * position.y * scale * sizeBoost;
+    float finalScale = scale * sizeBoost * uScaleMult;
+    vec3 worldPos = flowPos
+      + cameraRight * position.x * finalScale
+      + cameraUp    * position.y * finalScale;
+
+    // ── Fresnel rim glow: wet/molten edge illumination ─────────────────
+    vec3 viewDir = normalize(cameraPosition - worldPos);
+    // Approximate view-facing normal for billboards
+    vec3 faceNormal = normalize(cameraPosition - flowPos);
+    vFresnel = pow(1.0 - abs(dot(viewDir, faceNormal)), 3.0);
 
     gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
   }
 `;
 
 const fragmentShader = /* glsl */ `
+  uniform float uOpacityMult;
+
   varying vec2 vUv;
   varying vec3 vColor;
   varying float vOpacity;
   varying float vSharpness;
   varying float vSparkle;
+  varying float vFresnel;
 
   void main() {
     float dist = length(vUv);
     // Per-splat sharpness: low = soft fog, high = crisp defined edge
     float alpha = exp(-dist * dist * vSharpness);
     alpha *= smoothstep(1.0, 0.5, dist);
-    alpha *= vOpacity;
+    alpha *= vOpacity * uOpacityMult;
 
     if (alpha < 0.001) discard;
 
     // Sparkle: boost brightness toward white, concentrated at center
-    float centerGlow = exp(-dist * dist * 6.0);  // tight center hotspot
+    float centerGlow = exp(-dist * dist * 6.0);
     vec3 sparkleColor = vColor + vSparkle * (1.2 + centerGlow * 3.0);
 
-    // Soft-clamp color to prevent additive blowout to white
+    // Fresnel rim glow: edges catch light like wet/molten surface
+    vec3 rimColor = sparkleColor * 1.4 + vec3(0.08, 0.12, 0.2);
+    sparkleColor = mix(sparkleColor, rimColor, vFresnel * 0.5);
+
+    // Iridescent color shift at edges (digital oil-film effect)
+    vec3 iriShift = 0.08 * sin(vFresnel * 12.56 + vec3(0.0, 2.09, 4.18));
+    sparkleColor += iriShift * vFresnel;
+
+    // Soft-clamp color to prevent additive blowout
     vec3 clamped = sparkleColor * (1.0 / (1.0 + sparkleColor * 0.3));
     gl_FragColor = vec4(clamped, alpha);
   }
@@ -116,6 +269,19 @@ const camera = new THREE.PerspectiveCamera(
 );
 camera.position.set(0, 2, 18);
 
+// ── Bloom post-processing ─────────────────────────────────────────────────
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+
+const bloomPass = new UnrealBloomPass(
+  new THREE.Vector2(window.innerWidth, window.innerHeight),
+  0.25,   // strength — dialed back to show volumetric detail
+  0.4,    // radius — tighter spread
+  0.3     // threshold — raised to preserve subtle splats
+);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
 controls.dampingFactor = 0.06;
@@ -128,6 +294,7 @@ window.addEventListener("resize", () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  composer.setSize(window.innerWidth, window.innerHeight);
 });
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -140,15 +307,15 @@ function gaussRand() {
 
 // Sharpness constants — defines how crisp vs. foggy each splat type is
 const SHARP = {
-  fog: 1.5,         // very soft, diffuse
-  body: 3.0,        // standard gaussian
-  core: 4.5,        // tighter, more defined
-  membrane: 8.0,    // crisp edge definition
-  wick: 6.0,        // sharp directional jets
-  outlier: 5.0,     // punchy bursts
-  prediction: 2.0,  // dreamy, speculative
-  predEdge: 4.0,    // slightly defined prediction boundary
-  lightning: 12.0,  // razor-sharp electric bolt
+  fog: 1.0,         // very soft, diffuse — more cloud-like
+  body: 2.0,        // softer gaussian — more volumetric overlap
+  core: 3.0,        // tighter, more defined
+  membrane: 5.5,    // crisp edge definition (softened)
+  wick: 4.0,        // sharp directional jets (softened)
+  outlier: 3.5,     // punchy bursts (softened)
+  prediction: 1.5,  // dreamy, speculative
+  predEdge: 3.0,    // slightly defined prediction boundary
+  lightning: 10.0,  // razor-sharp electric bolt (still crisp)
 };
 
 // ── Mesh builder from splat array ────────────────────────────────────────────
@@ -170,6 +337,7 @@ function buildMeshFromSplats(splats, blending = THREE.AdditiveBlending) {
   const sharpnesses = new Float32Array(count);
   const barIndices = new Float32Array(count);
   const volWeights = new Float32Array(count);
+  const strikePhases = new Float32Array(count);
 
   for (let i = 0; i < count; i++) {
     const s = splats[i];
@@ -184,15 +352,17 @@ function buildMeshFromSplats(splats, blending = THREE.AdditiveBlending) {
     sharpnesses[i]     = s.sharpness || SHARP.body;
     barIndices[i]      = s.barIndex !== undefined ? s.barIndex : -1;
     volWeights[i]      = s.volWeight !== undefined ? s.volWeight : 0.0;
+    strikePhases[i]    = s.strikePhase || 0.0;
   }
 
-  geo.setAttribute("offset",    new THREE.InstancedBufferAttribute(offsets, 3));
-  geo.setAttribute("scale",     new THREE.InstancedBufferAttribute(scales, 1));
-  geo.setAttribute("color",     new THREE.InstancedBufferAttribute(colors, 3));
-  geo.setAttribute("opacity",   new THREE.InstancedBufferAttribute(opacities, 1));
-  geo.setAttribute("sharpness", new THREE.InstancedBufferAttribute(sharpnesses, 1));
-  geo.setAttribute("barIndex",  new THREE.InstancedBufferAttribute(barIndices, 1));
-  geo.setAttribute("volWeight", new THREE.InstancedBufferAttribute(volWeights, 1));
+  geo.setAttribute("offset",      new THREE.InstancedBufferAttribute(offsets, 3));
+  geo.setAttribute("scale",       new THREE.InstancedBufferAttribute(scales, 1));
+  geo.setAttribute("color",       new THREE.InstancedBufferAttribute(colors, 3));
+  geo.setAttribute("opacity",     new THREE.InstancedBufferAttribute(opacities, 1));
+  geo.setAttribute("sharpness",   new THREE.InstancedBufferAttribute(sharpnesses, 1));
+  geo.setAttribute("barIndex",    new THREE.InstancedBufferAttribute(barIndices, 1));
+  geo.setAttribute("volWeight",   new THREE.InstancedBufferAttribute(volWeights, 1));
+  geo.setAttribute("strikePhase", new THREE.InstancedBufferAttribute(strikePhases, 1));
 
   const material = new THREE.ShaderMaterial({
     vertexShader,
@@ -201,8 +371,10 @@ function buildMeshFromSplats(splats, blending = THREE.AdditiveBlending) {
     depthWrite: false,
     blending,
     uniforms: {
-      uMaxBar: { value: 99999.0 },  // show all by default
-      uTime:   { value: 0.0 },
+      uMaxBar:      { value: 99999.0 },  // show all by default
+      uTime:        { value: 0.0 },
+      uOpacityMult: { value: 1.0 },
+      uScaleMult:   { value: 1.0 },
     },
   });
 
@@ -273,23 +445,24 @@ function buildSplats(stockData) {
   const sceneDepth = 10;
 
   // Colors
-  const colorCrash   = new THREE.Color(0.45, 0.03, 0.1);
-  const colorDown    = new THREE.Color(0.12, 0.1, 0.45);
-  const colorFlat    = new THREE.Color(0.25, 0.22, 0.38);
-  const colorUp      = new THREE.Color(0.55, 0.45, 0.2);
-  const colorSurge   = new THREE.Color(0.6, 0.5, 0.2);
-  const colorCore    = new THREE.Color(0.35, 0.3, 0.5);
-  const colorWick    = new THREE.Color(0.2, 0.55, 0.65);
-  const colorOutlier = new THREE.Color(0.6, 0.15, 0.35);
-  const colorMembrane = new THREE.Color(0.25, 0.35, 0.55);
+  // Anadol-inspired palette: deep teals/blues with warm coral/amber counterpoints
+  const colorCrash   = new THREE.Color(0.35, 0.03, 0.12);   // deep crimson
+  const colorDown    = new THREE.Color(0.06, 0.12, 0.45);    // deep ocean blue
+  const colorFlat    = new THREE.Color(0.1, 0.18, 0.35);     // midnight teal
+  const colorUp      = new THREE.Color(0.5, 0.35, 0.12);     // warm amber
+  const colorSurge   = new THREE.Color(0.55, 0.4, 0.1);      // golden amber
+  const colorCore    = new THREE.Color(0.12, 0.25, 0.4);     // deep teal core
+  const colorWick    = new THREE.Color(0.1, 0.5, 0.6);       // bright teal
+  const colorOutlier = new THREE.Color(0.5, 0.12, 0.3);      // coral-magenta
+  const colorMembrane = new THREE.Color(0.08, 0.3, 0.5);     // deep cerulean
 
-  // Extended palette for shade variation
-  const colorMidUp    = new THREE.Color(0.4, 0.35, 0.15);   // amber mid-tone
-  const colorMidDown  = new THREE.Color(0.15, 0.1, 0.5);    // indigo mid-tone
-  const colorVolHigh  = new THREE.Color(0.35, 0.18, 0.08);  // burnt sienna (high volume)
-  const colorVolLow   = new THREE.Color(0.12, 0.18, 0.3);   // slate blue (low volume)
-  const colorEarly    = new THREE.Color(0.2, 0.25, 0.35);   // cool start-of-period
-  const colorLate     = new THREE.Color(0.35, 0.2, 0.25);   // warm end-of-period
+  // Extended palette — teal-dominant with warm accents
+  const colorMidUp    = new THREE.Color(0.35, 0.28, 0.1);   // warm amber mid-tone
+  const colorMidDown  = new THREE.Color(0.08, 0.12, 0.4);   // deep indigo mid-tone
+  const colorVolHigh  = new THREE.Color(0.4, 0.2, 0.08);    // burnt coral (high volume)
+  const colorVolLow   = new THREE.Color(0.06, 0.15, 0.3);   // deep ocean (low volume)
+  const colorEarly    = new THREE.Color(0.08, 0.2, 0.3);    // cool teal start
+  const colorLate     = new THREE.Color(0.3, 0.15, 0.2);    // warm coral end
 
   const splats = [];
 
@@ -635,7 +808,7 @@ function buildSplats(stockData) {
         z: r * Math.cos(phi),
         size: 2.5 + Math.random() * 4.0 + volIntensity * 2.0,
         opacity: 0.004 + Math.random() * 0.012,
-        color: jitterColor(color.clone().lerp(new THREE.Color(0.12, 0.08, 0.2), 0.4 + Math.random() * 0.4), 0.1),
+        color: jitterColor(color.clone().lerp(new THREE.Color(0.04, 0.08, 0.18), 0.4 + Math.random() * 0.4), 0.1),
         sharpness: SHARP.fog,
       });
     }
@@ -690,13 +863,13 @@ function buildSplats(stockData) {
   }
 
   // Tendril colors
-  const colorTendrilBase = new THREE.Color(0.18, 0.12, 0.35);
-  const colorVolPlume    = new THREE.Color(0.5, 0.25, 0.1);
-  const colorRsiHot      = new THREE.Color(0.6, 0.2, 0.08);
-  const colorRsiCold     = new THREE.Color(0.08, 0.2, 0.5);
-  const colorGapArc      = new THREE.Color(0.3, 0.45, 0.15);
-  const colorReversalUp  = new THREE.Color(0.5, 0.35, 0.12);
-  const colorReversalDn  = new THREE.Color(0.15, 0.12, 0.45);
+  const colorTendrilBase = new THREE.Color(0.06, 0.12, 0.25);
+  const colorVolPlume    = new THREE.Color(0.4, 0.2, 0.08);
+  const colorRsiHot      = new THREE.Color(0.5, 0.18, 0.06);
+  const colorRsiCold     = new THREE.Color(0.05, 0.2, 0.5);
+  const colorGapArc      = new THREE.Color(0.1, 0.35, 0.3);
+  const colorReversalUp  = new THREE.Color(0.4, 0.3, 0.1);
+  const colorReversalDn  = new THREE.Color(0.06, 0.12, 0.4);
 
   // ── Pass 5: Momentum reversal spirals ──────────────────────────────────
   // At local peaks/troughs, spiral tendrils curl outward like tentacles
@@ -1017,6 +1190,7 @@ function buildSplats(stockData) {
             ? colorBoltHot.clone().lerp(colorBoltCore, Math.random() * 0.3)
             : colorBoltCore.clone().lerp(colorBoltOuter, progress),
           sharpness: SHARP.lightning,
+          strikePhase: 0.05 + progress * 0.9,  // 0.05 (root) → 0.95 (tip)
         });
 
         // Branch: fork off at random points (more likely with higher intensity)
@@ -1041,12 +1215,14 @@ function buildSplats(stockData) {
             fz += fdz;
 
             const bFade = fade * (1.0 - bs / branchLen);
+            const branchPhase = 0.05 + progress * 0.9 + (bs / branchLen) * 0.1;
             pushSplat({
               x: fx, y: fy, z: fz,
               size: 0.15 + Math.random() * 0.3,
               opacity: (0.01 + intensity * 0.018) * bFade,
               color: colorBoltOuter.clone().lerp(colorBoltCore, Math.random() * 0.4),
               sharpness: SHARP.lightning,
+              strikePhase: Math.min(branchPhase, 0.99),
             });
           }
         }
@@ -1061,6 +1237,7 @@ function buildSplats(stockData) {
         opacity: 0.025 + intensity * 0.035,
         color: colorBoltHot.clone(),
         sharpness: SHARP.core,
+        strikePhase: 0.02,  // fires at the very start of the strike
       });
     }
   }
@@ -1498,37 +1675,74 @@ axisGroup.add(makeAxisLabel("V", new THREE.Vector3(0, 0, 1.3), "#6699ff"));
 
 axisScene.add(axisGroup);
 
+// ── Effects slider panel ──────────────────────────────────────────────────────
+
+const fxToggle = document.getElementById("fx-toggle");
+const fxPanel  = document.getElementById("fx-panel");
+
+if (fxToggle && fxPanel) {
+  fxToggle.addEventListener("click", () => {
+    const open = fxPanel.classList.toggle("open");
+    fxToggle.textContent = open ? "Effects ▾" : "Effects ▸";
+  });
+
+  function wireSlider(id, callback) {
+    const slider = document.getElementById(id);
+    if (!slider) return;
+    const valSpan = slider.parentElement.querySelector(".fx-val");
+    slider.addEventListener("input", () => {
+      const v = parseFloat(slider.value);
+      if (valSpan) valSpan.textContent = v.toFixed(2);
+      callback(v);
+    });
+  }
+
+  wireSlider("fx-bloom-strength", v => { bloomPass.strength = v; });
+  wireSlider("fx-bloom-radius",   v => { bloomPass.radius = v; });
+  wireSlider("fx-bloom-threshold", v => { bloomPass.threshold = v; });
+  wireSlider("fx-opacity", v => {
+    for (const m of currentMeshes) m.material.uniforms.uOpacityMult.value = v;
+  });
+  wireSlider("fx-splat-scale", v => {
+    for (const m of currentMeshes) m.material.uniforms.uScaleMult.value = v;
+  });
+  wireSlider("fx-auto-rotate", v => { controls.autoRotateSpeed = v; });
+}
+
 // ── Render loop ──────────────────────────────────────────────────────────────
 
 function animate() {
   requestAnimationFrame(animate);
   controls.update();
 
-  // Update uTime on all meshes for sparkle shimmer
+  // Update uniforms on all meshes
   const t = performance.now() * 0.001;
+  const opSlider = document.getElementById("fx-opacity");
+  const scSlider = document.getElementById("fx-splat-scale");
+  const opVal = opSlider ? parseFloat(opSlider.value) : 1.0;
+  const scVal = scSlider ? parseFloat(scSlider.value) : 1.0;
   for (const m of currentMeshes) {
-    if (m.material.uniforms.uTime) {
-      m.material.uniforms.uTime.value = t;
-    }
+    const u = m.material.uniforms;
+    if (u.uTime) u.uTime.value = t;
+    if (u.uOpacityMult) u.uOpacityMult.value = opVal;
+    if (u.uScaleMult) u.uScaleMult.value = scVal;
   }
 
-  // Main scene
+  // Main scene with bloom post-processing
   renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
   renderer.setScissorTest(false);
-  renderer.clear();
-  renderer.render(scene, camera);
+  composer.render();
 
-  // Axis indicator — sync rotation with main camera
+  // Axis indicator — render on top without bloom
+  renderer.autoClear = false;
   axisGroup.quaternion.copy(camera.quaternion).invert();
 
   renderer.setViewport(16, 16, axisSize, axisSize);
   renderer.setScissor(16, 16, axisSize, axisSize);
   renderer.setScissorTest(true);
-  renderer.setClearColor(0x0a0a14, 0.4);
-  renderer.clear();
+  renderer.clearDepth();
   renderer.render(axisScene, axisCamera);
   renderer.setScissorTest(false);
-  renderer.setClearColor(0x020208);
 }
 
 animate();
